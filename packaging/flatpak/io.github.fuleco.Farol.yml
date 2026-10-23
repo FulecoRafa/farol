@@ -1,10 +1,14 @@
-# farol as a Flatpak: the core, the project with adwaita-shell's kit, the
-# tessela runner and the icon font, in one app. Read README.md first: a
-# launcher starts the host's programs, so this sandbox is mostly nominal.
+# farol as a Flatpak: the core, the project with adwaita-shell's kit and
+# the icon font, over the tessela runner. Read README.md first: a launcher
+# starts the host's programs, so this sandbox is mostly nominal.
 #
-# Builds tessela (through tessela's own module file) and takes the kit from
-# sibling checkouts: ../tessela and ../adwaita-shell next to this repository.
+# The runner (/app/bin/tessela) comes from tessela's BaseApp, which must be
+# installed first (tessela's packaging/flatpak/README.md). The core's SDK and
+# the kit come from sibling checkouts: ../tessela and ../adwaita-shell next
+# to this repository.
 id: io.github.fuleco.Farol
+base: io.github.fuleco.Tessela.BaseApp
+base-version: '26.08'
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
@@ -41,8 +45,6 @@ finish-args:
   - --filesystem=host-os:ro
   - --filesystem=/var/lib/flatpak/exports/share:ro
 modules:
-  - ../../../tessela/packaging/flatpak/tessela.yml
-
   - name: phosphor-icons-fill
     buildsystem: simple
     build-commands:

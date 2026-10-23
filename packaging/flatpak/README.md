@@ -1,14 +1,14 @@
 # Flatpak
 
 `io.github.fuleco.Farol.yml` builds one app with everything in it: the
-tessela runner (from tessela's own module file, `../tessela` next to this
-repository), the Phosphor icon font, the core (`farol`, built from `core/`
+tessela runner (from tessela's BaseApp, `io.github.fuleco.Tessela.BaseApp`,
+which it starts from), the Phosphor icon font, the core (`farol`, built from `core/`
 with tessela's SDK from the same sibling checkout) and the project under
 `/app/share/farol` with adwaita-shell's `kit/` (from `../adwaita-shell`)
 beside it, its `tessela.toml` pointing at `/app/bin/farol` and that kit.
 
 ```
-/app/bin/tessela          the runner
+/app/bin/tessela          the runner (from the BaseApp)
 /app/bin/farol            the core; `farol start` finds the runner beside it
                           and the project in ../share/farol
 /app/bin/farol-flatpak    the app's command: no arguments → `farol start`,
@@ -23,7 +23,16 @@ program, so this sandbox is nominal: the app may run anything on the host.
 
 Needs `org.freedesktop.Platform//26.08`, its SDK and
 `org.freedesktop.Sdk.Extension.rust-stable//26.08` (from Flathub), and
-`flatpak-builder`. Build outside the repository:
+`flatpak-builder`. First the BaseApp, from `../tessela` (once, and again
+when tessela changes; its README explains why apps share it):
+
+```sh
+flatpak-builder --user --install-deps-from=flathub --install --force-clean \
+    --state-dir ~/.cache/flatpak-builder ~/build/tessela-base \
+    ../tessela/packaging/flatpak/io.github.fuleco.Tessela.BaseApp.yml
+```
+
+Then farol, outside the repository too:
 
 ```sh
 flatpak-builder --user --install-deps-from=flathub --install --force-clean \
@@ -106,5 +115,6 @@ unset and a scratch database:
   the host has, `farol run web:https://...` wrote it on the host: spawning
   goes through `flatpak-spawn --host`.
 
-Not verified: the surface in a real session (Wayland socket, Hyprland,
+That build included tessela's module itself; the manifest has moved to
+the BaseApp since and has not been rebuilt. Not verified: the surface in a real session (Wayland socket, Hyprland,
 the clipboard), and launching an app from a desktop entry.
