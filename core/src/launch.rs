@@ -2,11 +2,14 @@
 //! start` (what login runs), `farol dev` (a second copy with devtools) and
 //! starting at login on each OS.
 //!
-//! The project is `$FAROL_PROJECT_DIR`, else `<prefix>/share/farol` next
-//! to an installed binary, else the checkout this binary was built in
-//! (`core/target/release/farol` → the folder with farol's tessela.toml).
-//! The runner is `$TESSELA`, else a `tessela` beside this binary, else the
-//! sibling checkout's build, else `tessela` on the PATH.
+//! The project is `$FAROL_PROJECT_DIR`, else the app bundle's on macOS
+//! (`Farol.app/Contents/Helpers/farol` → `Contents/Resources/project`), else
+//! `<prefix>/share/farol` next to an installed binary, else the checkout
+//! this binary was built in (`core/target/release/farol` → the folder with
+//! farol's tessela.toml). The runner is `$TESSELA`, else a `tessela` beside
+//! this binary, else the sibling checkout's build, else Tessela.app's on
+//! macOS, else `tessela` on the PATH. In the app bundle the project runs
+//! with the bundle's own executable, which loads the runner from Tessela.app.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -20,9 +23,18 @@ fn is_farol(dir: &Path) -> bool {
         .is_ok_and(|t| t.lines().any(|l| l.trim().replace(' ', "") == "name=\"farol\""))
 }
 
+/// In a macOS app bundle (packaging/macos/farol-app.sh), its `Contents`.
+fn bundle() -> Option<PathBuf> {
+    let contents = exe().parent()?.parent()?.to_path_buf();
+    (contents.join("MacOS/Farol").exists() && is_farol(&contents.join("Resources/project"))).then_some(contents)
+}
+
 pub fn project_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("FAROL_PROJECT_DIR") {
         return Some(dir.into());
+    }
+    if let Some(contents) = bundle() {
+        return Some(contents.join("Resources/project"));
     }
     let exe = exe();
     let installed = exe.parent()?.parent()?.join("share/farol");
@@ -46,7 +58,27 @@ pub fn tessela() -> PathBuf {
             return dev;
         }
     }
+    #[cfg(target_os = "macos")]
+    for apps in [PathBuf::from("/Applications"), crate::platform::home().join("Applications")] {
+        let app = apps.join("Tessela.app/Contents/MacOS/tessela");
+        if app.exists() {
+            return app;
+        }
+    }
     PathBuf::from(name)
+}
+
+/// The command that runs the project in `dir`: `tessela run <dir>`, or the
+/// app bundle's executable when `dir` is the bundle's project.
+fn runner(dir: &Path) -> Command {
+    match bundle() {
+        Some(contents) if dir == contents.join("Resources/project") => Command::new(contents.join("MacOS/Farol")),
+        _ => {
+            let mut cmd = Command::new(tessela());
+            cmd.arg("run").arg(dir);
+            cmd
+        }
+    }
 }
 
 /// A farol answers on the socket.
@@ -72,9 +104,7 @@ pub fn start() -> ExitCode {
         eprintln!("farol: não achei o projeto (defina FAROL_PROJECT_DIR)");
         return ExitCode::FAILURE;
     };
-    let mut cmd = Command::new(tessela());
-    cmd.arg("run").arg(&dir);
-    exec(cmd)
+    exec(runner(&dir))
 }
 
 /// `farol dev [--nested]`: a development copy beside the installed one,
@@ -87,8 +117,8 @@ pub fn dev(nested: bool) -> ExitCode {
     };
     let db = crate::platform::data_dir().join("farol").join("farol-dev.db");
     let tessela = tessela();
-    let mut run = Command::new(&tessela);
-    run.arg("run").arg(&dir).args(["--name", "farol-dev", "--devtools", "--dev"]);
+    let mut run = runner(&dir);
+    run.args(["--name", "farol-dev", "--devtools", "--dev"]);
     if nested {
         run.arg("--nested");
     }
@@ -110,7 +140,7 @@ pub fn dev(nested: bool) -> ExitCode {
     let mut child = match run.spawn() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("farol: {}: {e}", tessela.display());
+            eprintln!("farol: {:?}: {e}", run.get_program());
             return ExitCode::FAILURE;
         }
     };
