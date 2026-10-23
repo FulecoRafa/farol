@@ -140,3 +140,7 @@ panels, apps come with their icons, and opening, copying, files and
 notifications work. Windows, global shortcuts (bind `farol toggle` with
 Shortcuts or skhd meanwhile) and the clipboard watcher are not wired there
 yet; Windows has the core's code paths only (plan, phase 5).
+
+`packaging/macos/farol-app.sh` builds `Farol.app` (4.9 MB) over
+`Tessela.app`, which holds the runner once for every app built on it
+(tessela's `packaging/macos`).
