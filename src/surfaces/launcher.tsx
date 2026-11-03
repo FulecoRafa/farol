@@ -11,6 +11,7 @@
 import { Icon } from "@kit/components/Icon";
 import * as farol from "../data/farol";
 import type { Item } from "../data/farol";
+import * as registry from "../data/registry";
 import { ItemIcon } from "../components/ItemIcon";
 import { PreviewPane } from "../components/PreviewPane";
 
@@ -41,10 +42,16 @@ interface Row {
 
 export default function Launcher() {
   const rows = memo<Row[]>(() => {
+    const text = farol.results().text;
+    const add = (out: Row[], title: string, items: Item[]) =>
+      items.forEach((item, i) => out.push({ item, section: title, head: i === 0, index: out.length }));
     const out: Row[] = [];
-    for (const s of farol.results().sections) {
-      s.items.forEach((item, i) => out.push({ item, section: s.title, head: i === 0, index: out.length }));
-    }
+    // Text that names an intent and gives its argument goes first.
+    const offered = registry.matching(text);
+    const named = offered.filter((o) => o.named).map((o) => o.item);
+    add(out, "ações", named);
+    for (const s of farol.results().sections) add(out, s.title, s.items);
+    add(out, "ações", offered.filter((o) => !o.named).map((o) => o.item));
     return out;
   });
 
@@ -75,11 +82,18 @@ export default function Launcher() {
     const v = view();
     const top = i < v.top ? i : i >= v.top + PAGE ? i - PAGE + 1 : v.top;
     cursor.set({ seq: v.seq, index: i, top });
-    farol.showPreview(all[i].item.id);
+    if (!registry.isIntent(all[i].item)) farol.showPreview(all[i].item.id);
   };
 
   const run = (item: Item | null, action: string) => {
     if (!item) return;
+    if (registry.isIntent(item)) {
+      return registry.run(item, farol.results().text, (o) => {
+        if (o.ask !== undefined) farol.search(o.ask);
+        if (o.error) say(o.error);
+        if (o.done) farol.hide();
+      });
+    }
     farol.activate(item.id, action, (o) => {
       if (o.query !== undefined) farol.search(o.query);
       if (o.toast) say(o.toast);

@@ -3,6 +3,8 @@
 # calculator, emoji, aliases... The components come from adwaita-shell's kit.
 
 name = "farol"
+id = "io.github.fuleco.Farol"
+trust = "trusted"
 font = "CaskaydiaCove Nerd Font"
 themes = ["../adwaita-shell/kit/theme.toml"]
 
@@ -11,7 +13,7 @@ kit = "../adwaita-shell/kit"
 
 [surfaces.launcher]
 entry = "src/surfaces/launcher.tsx"
-capabilities = ["context", "timer", "service:farol"]
+capabilities = ["context", "timer", "service:farol", "provider:registry"]
 
 # Aliases, shortcuts, links, plugins, options and diagnostics.
 [surfaces.settings]

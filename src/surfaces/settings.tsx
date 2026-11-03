@@ -313,18 +313,17 @@ export default function Settings() {
   };
 
   return (
-    <Surface
-      layer="overlay"
-      anchor="top"
+    <Window
+      title="Configurações do farol"
       width={WIDTH}
       height={HEIGHT}
-      margin={[100, 0, 0, 0]}
-      keyboard="exclusive"
+      minWidth={WIDTH}
+      minHeight={420}
       visible={() => farol.open() && farol.view() === "settings"}
-      onDismiss={farol.hide}
+      onClose={farol.hide}
     >
-      <Box grow radius={24} bg="$surface" border="$surfaceBorder">
-        <Box width={200} direction="column" gap={4} padding={[22, 12]} bg="$sunken" radius={[24, 0, 0, 24]}>
+      <Box grow bg="$surface">
+        <Box width={200} direction="column" gap={4} padding={[22, 12]} bg="$sunken">
           <Box gap={10} align="center" padding={[0, 10, 14, 10]}>
             <Icon name="lighthouse" size={20} color="$yellow" />
             <Label text="farol" size={15} weight="semibold" color="$textBright" />
@@ -362,6 +361,6 @@ export default function Settings() {
           </Box>
         </Box>
       </Box>
-    </Surface>
+    </Window>
   );
 }
