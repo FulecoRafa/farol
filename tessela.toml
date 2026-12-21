@@ -13,7 +13,7 @@ kit = "../adwaita-shell/kit"
 
 [surfaces.launcher]
 entry = "src/surfaces/launcher.tsx"
-capabilities = ["context", "timer", "service:farol", "provider:registry"]
+capabilities = ["context", "timer", "service:farol", "provider:registry", "provider:search"]
 
 # Aliases, shortcuts, links, plugins, options and diagnostics.
 [surfaces.settings]

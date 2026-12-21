@@ -12,6 +12,7 @@ import { Icon } from "@kit/components/Icon";
 import * as farol from "../data/farol";
 import type { Item } from "../data/farol";
 import * as registry from "../data/registry";
+import * as others from "../data/search";
 import { ItemIcon } from "../components/ItemIcon";
 import { PreviewPane } from "../components/PreviewPane";
 
@@ -51,6 +52,7 @@ export default function Launcher() {
     const named = offered.filter((o) => o.named).map((o) => o.item);
     add(out, "ações", named);
     for (const s of farol.results().sections) add(out, s.title, s.items);
+    for (const s of others.sections(text)) add(out, s.title, s.items);
     add(out, "ações", offered.filter((o) => !o.named).map((o) => o.item));
     return out;
   });
@@ -82,7 +84,7 @@ export default function Launcher() {
     const v = view();
     const top = i < v.top ? i : i >= v.top + PAGE ? i - PAGE + 1 : v.top;
     cursor.set({ seq: v.seq, index: i, top });
-    if (!registry.isIntent(all[i].item)) farol.showPreview(all[i].item.id);
+    if (!registry.isIntent(all[i].item) && !others.isFound(all[i].item)) farol.showPreview(all[i].item.id);
   };
 
   const run = (item: Item | null, action: string) => {
@@ -90,6 +92,12 @@ export default function Launcher() {
     if (registry.isIntent(item)) {
       return registry.run(item, farol.results().text, (o) => {
         if (o.ask !== undefined) farol.search(o.ask);
+        if (o.error) say(o.error);
+        if (o.done) farol.hide();
+      });
+    }
+    if (others.isFound(item)) {
+      return others.run(item, action, (o) => {
         if (o.error) say(o.error);
         if (o.done) farol.hide();
       });
