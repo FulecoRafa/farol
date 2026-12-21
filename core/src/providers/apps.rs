@@ -8,6 +8,12 @@
 //!
 //! A sidecar of a terminal program with no entry (`[native] command`, with
 //! `terminal`) is listed by its name, for as long as the registry names it.
+//!
+//! A sidecar from a catalog for an app installed here (the registry's
+//! `suggestions`, tessela's docs/adr/0035 layer 3) is one line more, found by
+//! that app's name: "Integração: …". Enter opens a terminal where `tessela
+//! catalog install` shows what it reaches and asks; nothing is installed
+//! from here.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,6 +37,8 @@ struct State {
     found: Vec<App>,
     /// Sidecars with no entry, standing in for one: see [`for_command`].
     commands: Vec<App>,
+    /// Sidecars from a catalog, to install: see [`for_suggestion`].
+    suggestions: Vec<App>,
     items: Rc<Vec<Item>>,
     apps: HashMap<String, App>,
     /// Entry id (without `.desktop`) → the sidecar that starts it.
@@ -39,13 +47,27 @@ struct State {
 
 impl State {
     fn rebuild(&mut self) {
-        let all = || self.found.iter().chain(&self.commands);
+        let all = || self.found.iter().chain(&self.commands).chain(&self.suggestions);
         self.items = Rc::new(all().map(item).collect());
         self.apps = all().map(|a| (a.id.clone(), a.clone())).collect();
     }
 }
 
 fn item(a: &App) -> Item {
+    if a.id.starts_with(SUGGESTION) {
+        return Item {
+            id: format!("apps:{}", a.id),
+            title: a.name.clone(),
+            subtitle: a.comment.clone(),
+            icon: a.icon.clone(),
+            keywords: a.keywords.clone(),
+            actions: vec![
+                Action::new("open", "ver e instalar", "enter"),
+                Action::new("dismiss", "não sugerir", "ctrl+d"),
+            ],
+            ..Item::default()
+        };
+    }
     Item {
         id: format!("apps:{}", a.id),
         title: a.name.clone(),
@@ -71,6 +93,31 @@ fn for_command(app: &str, program: &str) -> App {
         keywords: program.to_string(),
         icon: "icon:utilities-terminal".into(),
         exec: vec!["tessela".into(), "open".into(), app.to_string()],
+        ..App::default()
+    }
+}
+
+/// The id of a suggestion: not an entry's, a bundle's, a shortcut's or a
+/// sidecar's.
+const SUGGESTION: &str = "catalog:";
+
+/// A catalog's sidecar for an app here, as a line that installs it. Found by
+/// the name of the app it is for, which `found` has when it is an entry.
+fn for_suggestion(s: &registry::Suggestion, found: &[App]) -> App {
+    let (key, value) = s.target.iter().next().map(|(k, v)| (k.as_str(), v.as_str())).unwrap_or_default();
+    let of = match key {
+        "desktop" | "flatpak" => found.iter().find(|a| a.id.trim_end_matches(".desktop") == value).map(|a| a.name.as_str()),
+        _ => None,
+    };
+    let comment = if s.offers.is_empty() { format!("para {}", of.unwrap_or(value)) } else { s.offers.join(" · ") };
+    App {
+        id: format!("{SUGGESTION}{}", s.id),
+        name: format!("Integração: {}", s.title),
+        comment,
+        keywords: format!("{} {value} {} integração sidecar tessela", of.unwrap_or_default(), s.title),
+        icon: "ph:puzzle-piece".into(),
+        exec: ["tessela", "catalog", "install", "--wait", s.id.as_str()].map(String::from).to_vec(),
+        terminal: true,
         ..App::default()
     }
 }
@@ -115,6 +162,35 @@ impl Apps {
     fn refresh_sidecars(&self) {
         if let Some(found) = registry::sidecars() {
             self.take_sidecars(found);
+        }
+        if let Some(found) = registry::suggestions() {
+            self.take_suggestions(&found);
+        }
+    }
+
+    fn take_suggestions(&self, found: &[registry::Suggestion]) {
+        let mut state = self.state.borrow_mut();
+        let suggestions: Vec<App> = found.iter().map(|s| for_suggestion(s, &state.found)).collect();
+        let shown = |apps: &[App]| apps.iter().map(|a| (a.id.clone(), a.name.clone(), a.comment.clone(), a.keywords.clone())).collect::<Vec<_>>();
+        if shown(&suggestions) != shown(&state.suggestions) {
+            state.suggestions = suggestions;
+            state.rebuild();
+        }
+    }
+
+    /// Not to be suggested again: tessela keeps the list, for every launcher.
+    fn dismiss(&self, app: &App) -> Outcome {
+        let id = app.id.trim_start_matches(SUGGESTION);
+        let done = std::process::Command::new("tessela").args(["catalog", "dismiss", id]).status();
+        match done {
+            Ok(s) if s.success() => {
+                let mut state = self.state.borrow_mut();
+                state.suggestions.retain(|a| a.id != app.id);
+                state.rebuild();
+                Outcome::toast("não será sugerida de novo")
+            }
+            Ok(s) => Outcome::toast(format!("tessela catalog dismiss: {s}")),
+            Err(e) => Outcome::toast(format!("não deu: {e}")),
         }
     }
 
@@ -202,6 +278,7 @@ impl Provider for Apps {
         // A shortcut runs this without the launcher having opened.
         self.refresh_sidecars();
         match (action, self.sidecar(&app)) {
+            ("dismiss", _) if app.id.starts_with(SUGGESTION) => self.dismiss(&app),
             ("copy", _) => match platform::copy(&self.command(&app)) {
                 Ok(()) => Outcome::close_with("comando copiado"),
                 Err(e) => Outcome::toast(e.to_string()),
@@ -270,6 +347,41 @@ mod tests {
         assert_eq!(apps.items().unwrap().len(), before);
         assert!(apps.app("apps:tessela:top").is_none());
     }
+
+    #[test]
+    fn a_catalogs_sidecar_is_found_by_the_name_of_the_app_it_is_for() {
+        let apps = Apps::new(crate::db::Store::memory());
+        let calc = App { id: "org.gnome.Calculator.desktop".into(), name: "Calculadora".into(), ..App::default() };
+        apps.state.borrow_mut().found.push(calc);
+        apps.state.borrow_mut().rebuild();
+        let before = apps.items().unwrap().len();
+        let suggestion = |id: &str, key: &str, value: &str, offers: &[&str]| registry::Suggestion {
+            id: id.into(),
+            title: id.rsplit('.').next().unwrap().into(),
+            target: [(key.to_string(), value.to_string())].into(),
+            offers: offers.iter().map(|o| o.to_string()).collect(),
+        };
+        apps.take_suggestions(&[
+            suggestion("org.gnome.Calculator", "desktop", "org.gnome.Calculator", &[]),
+            suggestion("cli.github.gh", "path", "gh", &["widget: Meus PRs", "intent: Abrir issue"]),
+        ]);
+        let items = apps.items().unwrap();
+        assert_eq!(items.len(), before + 2);
+        let calc = items.iter().find(|i| i.id == "apps:catalog:org.gnome.Calculator").expect("listed");
+        assert_eq!((calc.title.as_str(), calc.subtitle.as_str()), ("Integração: Calculator", "para Calculadora"));
+        assert!(calc.keywords.contains("Calculadora"));
+        let gh = apps.app("apps:catalog:cli.github.gh").unwrap();
+        assert_eq!(gh.comment, "widget: Meus PRs · intent: Abrir issue");
+        assert!(gh.keywords.split(' ').any(|w| w == "gh"));
+        // Installing is tessela's, in a terminal, where it shows what it reaches and asks.
+        assert_eq!(gh.exec, ["tessela", "catalog", "install", "--wait", "cli.github.gh"]);
+        assert!(gh.terminal);
+        assert_eq!(apps.sidecar(&gh), None);
+        let actions: Vec<_> = items.iter().find(|i| i.id == "apps:catalog:cli.github.gh").unwrap().actions.iter().map(|a| a.id.clone()).collect();
+        assert_eq!(actions, ["open", "dismiss"]);
+        apps.take_suggestions(&[]);
+        assert_eq!(apps.items().unwrap().len(), before);
+    }
 }
 
 /// Tessela's `registry` provider, beside this service.
@@ -289,6 +401,31 @@ mod registry {
         pub entry: Option<String>,
         #[serde(default)]
         pub command: Option<String>,
+    }
+
+    /// A catalog's sidecar for an app here, as the `suggestions` topic says.
+    #[derive(serde::Deserialize)]
+    pub struct Suggestion {
+        pub id: String,
+        pub title: String,
+        /// One key: `desktop`, `flatpak` or `path`, and what it is.
+        #[serde(rename = "match")]
+        pub target: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        pub offers: Vec<String>,
+    }
+
+    /// Empty when the registry is not there, or is older than suggestions.
+    #[cfg(unix)]
+    pub fn suggestions() -> Option<Vec<Suggestion>> {
+        let Some(mut c) = client() else { return Some(Vec::new()) };
+        let Ok(list) = c.get("suggestions") else { return Some(Vec::new()) };
+        serde_json::from_value(list).ok()
+    }
+
+    #[cfg(not(unix))]
+    pub fn suggestions() -> Option<Vec<Suggestion>> {
+        Some(Vec::new())
     }
 
     /// Empty when the registry is not there, nothing when it answers wrong.
