@@ -5,6 +5,9 @@
 //! sidecar's scope, with what the sidecar adds. The provider runs beside this
 //! service, for the launcher surface's `provider:registry`; where it does not
 //! answer, the entry starts as it says.
+//!
+//! A sidecar of a terminal program with no entry (`[native] command`, with
+//! `terminal`) is listed by its name, for as long as the registry names it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,10 +27,52 @@ pub struct Apps {
 #[derive(Default)]
 struct State {
     stamp: Option<SystemTime>,
+    /// What the platform has installed.
+    found: Vec<App>,
+    /// Sidecars with no entry, standing in for one: see [`for_command`].
+    commands: Vec<App>,
     items: Rc<Vec<Item>>,
     apps: HashMap<String, App>,
     /// Entry id (without `.desktop`) → the sidecar that starts it.
     sidecars: HashMap<String, String>,
+}
+
+impl State {
+    fn rebuild(&mut self) {
+        let all = || self.found.iter().chain(&self.commands);
+        self.items = Rc::new(all().map(item).collect());
+        self.apps = all().map(|a| (a.id.clone(), a.clone())).collect();
+    }
+}
+
+fn item(a: &App) -> Item {
+    Item {
+        id: format!("apps:{}", a.id),
+        title: a.name.clone(),
+        subtitle: a.comment.clone(),
+        icon: a.icon.clone(),
+        keywords: a.keywords.clone(),
+        actions: vec![
+            Action::new("open", "abrir", "enter"),
+            Action::new("copy", "copiar comando", "ctrl+c"),
+        ],
+        ..Item::default()
+    }
+}
+
+/// The entry a sidecar of a terminal program stands in for. Its id cannot be
+/// a desktop entry's (they end in `.desktop`), a bundle's or a shortcut's
+/// (paths); it starts by `tessela open` when the registry is gone.
+fn for_command(app: &str, program: &str) -> App {
+    App {
+        id: format!("tessela:{app}"),
+        name: app.to_string(),
+        comment: "no terminal".into(),
+        keywords: program.to_string(),
+        icon: "icon:utilities-terminal".into(),
+        exec: vec!["tessela".into(), "open".into(), app.to_string()],
+        ..App::default()
+    }
 }
 
 impl Apps {
@@ -42,26 +87,10 @@ impl Apps {
         if self.state.borrow().stamp == Some(stamp) {
             return;
         }
-        let apps = platform::apps();
-        let items = apps
-            .iter()
-            .map(|a| Item {
-                id: format!("apps:{}", a.id),
-                title: a.name.clone(),
-                subtitle: a.comment.clone(),
-                icon: a.icon.clone(),
-                keywords: a.keywords.clone(),
-                actions: vec![
-                    Action::new("open", "abrir", "enter"),
-                    Action::new("copy", "copiar comando", "ctrl+c"),
-                ],
-                ..Item::default()
-            })
-            .collect();
         let mut state = self.state.borrow_mut();
+        state.found = platform::apps();
         state.stamp = Some(stamp);
-        state.items = Rc::new(items);
-        state.apps = apps.into_iter().map(|a| (a.id.clone(), a)).collect();
+        state.rebuild();
     }
 
     /// The app a window belongs to, by its class: the declared
@@ -73,11 +102,11 @@ impl Apps {
         let stem = |id: &str| id.trim_end_matches(".desktop").to_lowercase();
         let tail = |id: &str| stem(id).rsplit('.').next().unwrap_or_default().to_string();
         let found = state
-            .apps
-            .values()
+            .found
+            .iter()
             .find(|a| a.wm_class.to_lowercase() == class)
-            .or_else(|| state.apps.values().find(|a| stem(&a.id) == class))
-            .or_else(|| state.apps.values().find(|a| tail(&a.id) == class || stem(&a.id) == tail(&class)))?;
+            .or_else(|| state.found.iter().find(|a| stem(&a.id) == class))
+            .or_else(|| state.found.iter().find(|a| tail(&a.id) == class || stem(&a.id) == tail(&class)))?;
         Some((found.name.clone(), found.icon.clone()))
     }
 
@@ -85,7 +114,33 @@ impl Apps {
     /// not there, as they were when it answers wrong.
     fn refresh_sidecars(&self) {
         if let Some(found) = registry::sidecars() {
-            self.state.borrow_mut().sidecars = found;
+            self.take_sidecars(found);
+        }
+    }
+
+    fn take_sidecars(&self, found: Vec<registry::Sidecar>) {
+        let mut sidecars = HashMap::new();
+        let mut commands = Vec::new();
+        for s in found {
+            match (s.entry, s.command) {
+                (Some(entry), _) => {
+                    sidecars.insert(entry, s.app);
+                }
+                (None, Some(program)) => {
+                    let app = for_command(&s.app, &program);
+                    sidecars.insert(app.id.clone(), s.app);
+                    commands.push(app);
+                }
+                // Something newer: not for this launcher.
+                (None, None) => {}
+            }
+        }
+        let mut state = self.state.borrow_mut();
+        state.sidecars = sidecars;
+        let ids = |apps: &[App]| apps.iter().map(|a| (a.id.clone(), a.keywords.clone())).collect::<Vec<_>>();
+        if ids(&state.commands) != ids(&commands) {
+            state.commands = commands;
+            state.rebuild();
         }
     }
 
@@ -191,31 +246,57 @@ mod tests {
         assert_eq!(apps.sidecar(&other), None);
         assert_eq!(apps.command(&other), "other");
     }
+
+    #[test]
+    fn a_terminal_program_with_a_sidecar_is_listed_while_the_registry_names_it() {
+        let apps = Apps::new(crate::db::Store::memory());
+        let side = |app: &str, entry: Option<&str>, command: Option<&str>| registry::Sidecar {
+            app: app.into(),
+            entry: entry.map(Into::into),
+            command: command.map(Into::into),
+        };
+        let before = apps.items().unwrap().len();
+        apps.take_sidecars(vec![side("viewer", Some("org.example.Viewer"), None), side("top", None, Some("btop")), side("new", None, None)]);
+        let items = apps.items().unwrap();
+        assert_eq!(items.len(), before + 1);
+        let top = items.iter().find(|i| i.id == "apps:tessela:top").expect("listed");
+        assert_eq!((top.title.as_str(), top.keywords.as_str()), ("top", "btop"));
+        let app = apps.app("apps:tessela:top").unwrap();
+        assert_eq!(apps.sidecar(&app).as_deref(), Some("top"));
+        assert_eq!(apps.command(&app), "tessela open top");
+        assert_eq!(app.exec, ["tessela", "open", "top"]);
+        assert_eq!(apps.state.borrow().sidecars.get("org.example.Viewer").map(String::as_str), Some("viewer"));
+        apps.take_sidecars(Vec::new());
+        assert_eq!(apps.items().unwrap().len(), before);
+        assert!(apps.app("apps:tessela:top").is_none());
+    }
 }
 
 /// Tessela's `registry` provider, beside this service.
 mod registry {
-    use std::collections::HashMap;
-
     #[cfg(unix)]
     fn client() -> Option<tessela_service::platform::Client> {
         let sock = tessela_service::services_dir().join("registry.sock");
         tessela_service::platform::Client::connect(sock).ok()
     }
 
-    /// Entry id → sidecar: empty when the registry is not there, nothing
-    /// when it answers wrong.
+    /// What the registry's `sidecars` topic lists: the entry a sidecar is
+    /// for, or the program of one that has none.
+    #[derive(serde::Deserialize)]
+    pub struct Sidecar {
+        pub app: String,
+        #[serde(default)]
+        pub entry: Option<String>,
+        #[serde(default)]
+        pub command: Option<String>,
+    }
+
+    /// Empty when the registry is not there, nothing when it answers wrong.
     #[cfg(unix)]
-    pub fn sidecars() -> Option<HashMap<String, String>> {
-        #[derive(serde::Deserialize)]
-        struct Sidecar {
-            app: String,
-            entry: String,
-        }
-        let Some(mut c) = client() else { return Some(HashMap::new()) };
+    pub fn sidecars() -> Option<Vec<Sidecar>> {
+        let Some(mut c) = client() else { return Some(Vec::new()) };
         let list = c.get("sidecars").ok()?;
-        let list: Vec<Sidecar> = serde_json::from_value(list).ok()?;
-        Some(list.into_iter().map(|s| (s.entry, s.app)).collect())
+        serde_json::from_value(list).ok()
     }
 
     /// Fails with nothing when the registry is not there.
@@ -226,8 +307,8 @@ mod registry {
     }
 
     #[cfg(not(unix))]
-    pub fn sidecars() -> Option<HashMap<String, String>> {
-        Some(HashMap::new())
+    pub fn sidecars() -> Option<Vec<Sidecar>> {
+        Some(Vec::new())
     }
 
     #[cfg(not(unix))]
